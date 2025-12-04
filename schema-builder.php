@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Schema Builder
  * Description:       Example block scaffolded with Create Block tool.
- * Requires at least: 6.1
+ * Requires at least: 3.9
  * Requires PHP:      7.0
  * Version:           0.1.0
  * Author:            The WordPress Contributors
@@ -17,6 +17,16 @@ namespace SchemaBuilder;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit; // Exit if accessed directly.
+}
+
+// Require WordPress 3.9+ and show an admin notice if the version is lower.
+// Stop loading the plugin early to avoid fatals on older WP.
+if ( isset( $GLOBALS['wp_version'] ) && version_compare( $GLOBALS['wp_version'], '3.9', '<' ) ) {
+	add_action( 'admin_notices', function () {
+		$ver = isset( $GLOBALS['wp_version'] ) ? $GLOBALS['wp_version'] : 'unknown';
+		echo '<div class="notice notice-error"><p>' . esc_html( sprintf( __( 'Schema Pattern Builder requires WordPress 3.9 or higher. You are running %s. The plugin has been disabled.', 'schema-builder' ), $ver ) ) . '</p></div>';
+	} );
+	return;
 }
 
 /**
@@ -95,6 +105,69 @@ class PatternBuilder {
 		// Filter the REST query to allow using post meta
 		add_filter( 'rest_schema_query', array( $this, 'query_schema_by_status' ), 10, 2 );
 
+		// Enqueue editor (block editor) assets for variations and controls
+		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_editor_assets' ) );
+ }
+
+	/**
+	 * Enqueue the block editor script and styles for variations and inspector controls.
+	 */
+	public function enqueue_editor_assets() {
+		$dir = plugin_dir_path( __FILE__ );
+		$url = plugin_dir_url( __FILE__ );
+
+		$asset_file = $dir . 'build/variations.asset.php';
+		if ( ! file_exists( $asset_file ) ) {
+			return;
+		}
+		$asset = include $asset_file;
+
+		wp_enqueue_script(
+			'schema-variations',
+			$url . 'build/variations.js',
+			$asset['dependencies'],
+			$asset['version'],
+			true
+		);
+
+		// Prepare data for the editor: enabled schema types and their properties.
+//		$option_map = get_option( 'inserted_schemas', array() );
+//		if ( ! is_array( $option_map ) ) {
+//			$option_map = array();
+//		}
+
+		$enabled_types = array();
+		$properties_by_type = array();
+
+		// Query enabled schema posts by meta 'enabled' true to filter list.
+		$args = array(
+			'post_type'      => 'schema',
+			'posts_per_page' => 100,
+			'meta_query'     => array(
+				array(
+					'key'   => 'enabled',
+					'value' => true,
+				),
+			),
+		);
+		$q = new \WP_Query( $args );
+		if ( $q->have_posts() ) {
+			foreach ( $q->posts as $p ) {
+				$enabled_types[] = $p->post_title;
+				$properties_by_type[ $p->post_title ] = get_the_terms( $p->ID, 'property' );
+			}
+		}
+
+		$data = array(
+			'enabledTypes'    => $enabled_types,
+			'propertiesByType' => $properties_by_type,
+		);
+//var_dump($data);
+		wp_add_inline_script(
+			'schema-variations',
+			'window.SchemaBuilderData = ' . wp_json_encode( $data ) . ';',
+			'before'
+		);
 	}
 
 	/**
@@ -357,6 +430,8 @@ class PatternBuilder {
 			return;
 		}
 
+		$option_data = array();
+
 		foreach ( $pattern_list as $id => $pattern ) {
 
 			if( ! isset( $pattern['node'] ) ) {
@@ -378,6 +453,7 @@ class PatternBuilder {
 
 			// Add the terms.
 			$terms_to_insert = array();
+			$properties_clean = array();
 			foreach ( $pattern['properties'] as $property ) {
 				// Check for the term or create it
 				$term = get_term_by( 'name', $property, 'property', ARRAY_A );
@@ -396,6 +472,8 @@ class PatternBuilder {
 				if ( ! is_wp_error( $term ) ) {
 					$terms_to_insert[] = $term['term_id'];
 				}
+				// Store a cleaned property name without the schema: prefix for the option data
+				$properties_clean[] = str_replace( 'schema:', '', $property );
 			}
 
 			// Title of the post
@@ -421,6 +499,9 @@ class PatternBuilder {
 					)
 				);
 			}
+
+			// De-duplicate properties and assign to the option data for this schema type
+			$option_data[ $title ] = array_values( array_unique( $properties_clean ) );
 
 			// Create a var to store out eventual pattern markup
 			// $html = '';
@@ -450,7 +531,7 @@ class PatternBuilder {
 			// }
 
 		}
-		update_option( 'inserted_schemas', true );
+		update_option( 'inserted_schemas', $option_data );
 	}
 
 	/**

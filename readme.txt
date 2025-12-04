@@ -1,6 +1,7 @@
 === Schema Builder ===
 Contributors:      The WordPress Contributors
 Tags:              block
+Requires at least: 3.9
 Tested up to:      6.1
 Stable tag:        0.1.0
 License:           GPL-2.0-or-later
